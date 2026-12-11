@@ -1,0 +1,12 @@
+FROM python:3-alpine
+
+# noVNC web client assets + adb (for the Android control API)
+RUN apk add --no-cache novnc android-tools
+
+WORKDIR /app
+COPY webui/server.py /app/server.py
+COPY webui/index.html /usr/share/novnc/index.html
+
+EXPOSE 8000
+
+CMD ["python3", "/app/server.py"]

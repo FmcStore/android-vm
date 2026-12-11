@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Cloud Phone</title>
+<style>
+    html, body {
+        margin: 0;
+        height: 100%;
+        background: #0b0b0b;
+        overflow: hidden;
+        -webkit-tap-highlight-color: transparent;
+    }
+    #screen {
+        position: fixed;
+        inset: 0;
+    }
+    #status {
+        position: fixed;
+        top: 10px;
+        left: 50%;
+        transform: translateX(-50%);
+        color: #eee;
+        background: rgba(0, 0, 0, .65);
+        border-radius: 8px;
+        padding: 5px 12px;
+        font: 13px system-ui, sans-serif;
+        z-index: 10;
+        pointer-events: none;
+    }
+    #bar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: center;
+        padding: 6px 6px calc(6px + env(safe-area-inset-bottom));
+        background: rgba(18, 18, 18, .78);
+        backdrop-filter: blur(6px);
+        transition: opacity .25s, transform .25s;
+        z-index: 20;
+    }
+    #bar.hidden {
+        opacity: 0;
+        transform: translateY(100%);
+        pointer-events: none;
+    }
+    #bar button {
+        min-width: 46px;
+        height: 44px;
+        padding: 0 10px;
+        border-radius: 10px;
+        border: 1px solid #3d3d3d;
+        background: #232323;
+        color: #f0f0f0;
+        font-size: 18px;
+        line-height: 1;
+    }
+    #bar button:active {
+        background: #4a5a6a;
+    }
+    #handle {
+        position: fixed;
+        left: 8px;
+        bottom: calc(8px + env(safe-area-inset-bottom));
+        width: 42px;
+        height: 42px;
+        border-radius: 10px;
+        border: 1px solid #444;
+        background: rgba(30, 30, 30, .6);
+        color: #ddd;
+        font-size: 18px;
+        display: none;
+        z-index: 22;
+    }
+    #kbwrap {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 60px;
+        display: none;
+        gap: 6px;
+        padding: 6px;
+        background: rgba(18, 18, 18, .92);
+        z-index: 21;
+    }
+    #kbwrap.show {
+        display: flex;
+    }
+    #kbin {
+        flex: 1;
+        min-width: 0;
+        height: 42px;
+        padding: 0 10px;
+        border-radius: 9px;
+        border: 1px solid #3d3d3d;
+        background: #111;
+        color: #eee;
+        font-size: 16px;
+    }
+    #kbwrap button {
+        height: 42px;
+        padding: 0 14px;
+        border-radius: 9px;
+        border: 1px solid #3d3d3d;
+        background: #2e5d3a;
+        color: #fff;
+        font-size: 15px;
+    }
+</style>
+<script type="module">
+    import RFB from './core/rfb.js';
+
+    const screenEl = document.getElementById('screen');
+    const statusEl = document.getElementById('status');
+    const barEl = document.getElementById('bar');
+    const kbWrap = document.getElementById('kbwrap');
+    const kbInput = document.getElementById('kbin');
+
+    const wsUrl = (location.protocol === 'https:' ? 'wss' : 'ws') + '://' + location.host + '/websocket';
+
+    let rfb = null;
+    let connected = false;
+    let scale = true;
+    let retryTimer = null;
+    let attempt = 0;
+
+    function setStatus(text) {
+        statusEl.textContent = text;
+        statusEl.style.display = text ? 'block' : 'none';
+    }
+
+    function scheduleRetry() {
+        if (retryTimer) return;
+        retryTimer = setTimeout(() => {
+            retryTimer = null;
+            connect();
+        }, 2000);
+    }
+
+    function connect() {
+        const myAttempt = ++attempt;
+        try {
+            if (rfb) {
+                try { rfb.disconnect(); } catch (e) {}
+                rfb = null;
+            }
+            screenEl.innerHTML = '';
+            setStatus('Menghubungkan…');
+            rfb = new RFB(screenEl, wsUrl);
+            rfb.scaleViewport = scale;
+            rfb.addEventListener('connect', () => {
+                if (myAttempt !== attempt) return;
+                connected = true;
+                setStatus('');
+            });
+            rfb.addEventListener('disconnect', () => {
+                if (myAttempt !== attempt) return;
+                connected = false;
+                setStatus('Terputus — menyambung lagi…');
+                scheduleRetry();
+            });
+            // Watchdog: if the connection neither succeeds nor errors, retry anyway
+            setTimeout(() => {
+                if (myAttempt === attempt && !connected) {
+                    attempt++; // invalidate this attempt
+                    try { rfb.disconnect(); } catch (e) {}
+                    setStatus('Terputus — menyambung lagi…');
+                    scheduleRetry();
+                }
+            }, 10000);
+        } catch (e) {
+            setStatus('Gagal — menyambung lagi…');
+            scheduleRetry();
+        }
+    }
+
+    async function api(path) {
+        try {
+            const res = await fetch(path);
+            return res.ok;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    const key = (k) => api('/api/key?k=' + encodeURIComponent(k));
+
+    async function sendText() {
+        const text = kbInput.value;
+        if (!text) return;
+        const ok = await api('/api/text?t=' + encodeURIComponent(text));
+        if (ok) kbInput.value = '';
+        kbInput.focus();
+    }
+
+    kbInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); sendText(); }
+    });
+
+    document.getElementById('btnFull').onclick = async () => {
+        try {
+            if (!document.fullscreenElement) {
+                await document.documentElement.requestFullscreen();
+                if (screen.orientation && screen.orientation.lock) {
+                    screen.orientation.lock('portrait').catch(() => {});
+                }
+            } else {
+                await document.exitFullscreen();
+            }
+        } catch (e) {
+            // iOS Safari and some browsers: emulate by hiding the bar
+            barEl.classList.toggle('hidden');
+        }
+    };
+    document.getElementById('btnFit').onclick = () => {
+        scale = !scale;
+        if (rfb) {
+            rfb.scaleViewport = scale;
+        }
+    };
+    document.getElementById('btnKb').onclick = () => {
+        kbWrap.classList.toggle('show');
+        if (kbWrap.classList.contains('show')) kbInput.focus();
+    };
+    document.getElementById('btnSend').onclick = sendText;
+    document.getElementById('btnBack').onclick = () => key('back');
+    document.getElementById('btnHome').onclick = () => key('home');
+    document.getElementById('btnRecents').onclick = () => key('recents');
+    document.getElementById('btnPower').onclick = () => key('power');
+    document.getElementById('btnVolUp').onclick = () => key('volup');
+    document.getElementById('btnVolDown').onclick = () => key('voldown');
+    document.getElementById('btnHide').onclick = () => {
+        barEl.classList.add('hidden');
+        document.getElementById('handle').style.display = 'block';
+    };
+    document.getElementById('handle').onclick = () => {
+        barEl.classList.remove('hidden');
+        document.getElementById('handle').style.display = 'none';
+    };
+
+    connect();
+</script>
+</head>
+<body>
+    <div id="screen"></div>
+    <div id="status">Menghubungkan…</div>
+
+    <div id="kbwrap">
+        <input id="kbin" type="text" placeholder="Ketik teks untuk Android…" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button id="btnSend">Kirim</button>
+    </div>
+
+    <div id="bar">
+        <button id="btnFull" title="Fullscreen">⛶</button>
+        <button id="btnFit" title="Fit / ukuran asli">⤢</button>
+        <button id="btnKb" title="Keyboard">⌨</button>
+        <button id="btnBack" title="Back">◀</button>
+        <button id="btnHome" title="Home">⌂</button>
+        <button id="btnRecents" title="Recents">▢</button>
+        <button id="btnPower" title="Power">⏻</button>
+        <button id="btnVolUp" title="Volume +">🔊</button>
+        <button id="btnVolDown" title="Volume −">🔉</button>
+        <button id="btnHide" title="Sembunyikan bilah">✕</button>
+    </div>
+    <button id="handle" title="Tampilkan bilah">☰</button>
+</body>
+</html>
